@@ -11,15 +11,23 @@ It is shared by [Desk Clock](https://github.com/tirlibibi17/desk-clock),
 
 ## Use it in an app
 
-Add this line to the app's `requirements.txt`, with the full id of the commit
-you want:
+Add this line to the app's `requirements.txt`:
 
 ```
-app-updater @ https://github.com/tirlibibi17/app-updater/archive/COMMIT_ID.zip
+app-updater @ https://github.com/tirlibibi17/app-updater/releases/latest/download/app-updater.tar.gz
 ```
 
-The app then builds with that exact version until you change the line. The
-address of a zip file is used so that the PC does not need Git.
+Each build of the app on GitHub then takes the latest release of the updater.
+The build log shows which one, for example `app-updater-1.0.0`.
+
+On your own PC, pip keeps the copy it already has. To get the latest one:
+
+```
+pip install --force-reinstall --no-cache-dir -r requirements.txt
+```
+
+To keep an app on one version, replace `latest/download` with
+`download/1.0.0`.
 
 ```python
 from updater import Updater
@@ -56,7 +64,9 @@ path = releases.download_installer(tag)      # checked against SHA256SUMS.txt
 ## Deliver a change to the apps
 
 1. Change `updater.py` here and push. The tests run on GitHub.
-2. Put the new commit id in the `requirements.txt` of each app.
+2. Publish a release here with a new tag such as `1.0.1`. The tests run again,
+   then the build attaches `app-updater.tar.gz`. Wait for it: until then, the
+   apps cannot be built.
 3. Publish a new release of each app. The updater is packed inside each
    `.exe`, so installed copies keep the old one until then.
 

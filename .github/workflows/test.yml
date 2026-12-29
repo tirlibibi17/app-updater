@@ -1,25 +1,63 @@
-name: Tests
+name: Test and package
 
+# Tests the package on every push to main. When a release is published on
+# GitHub's website, also attaches app-updater.tar.gz to it. The apps install
+# that file from the latest release, at an address that never changes.
 on:
   push:
     branches: [main]
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write  # needed to attach the file to the release
 
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install the package
-        run: pip install .
+
+      - name: Put the version of the release in the package
+        if: github.event_name == 'release'
+        shell: python
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          import os, re
+          version = os.environ["TAG"].removeprefix("v")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              raise SystemExit(f"the tag must look like 1.2.0, not {version}")
+          text = open("pyproject.toml", encoding="utf-8").read()
+          text, count = re.subn(r'(?m)^version = ".*"$', f'version = "{version}"', text)
+          assert count == 1
+          open("pyproject.toml", "w", encoding="utf-8").write(text)
+
+      - name: Build and install the package
+        shell: bash
+        run: |
+          pip install build
+          python -m build --sdist
+          mv dist/*.tar.gz dist/app-updater.tar.gz
+          echo "app-updater @ file:///$(pwd -W)/dist/app-updater.tar.gz" > dist/requirements.txt
+          pip install -r dist/requirements.txt
+          pip show app-updater
+
       - name: Run the tests on the installed package
         run: |
           Remove-Item updater.py
           python -W error::SyntaxWarning -m unittest discover -v tests
+
+      - name: Attach the package to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: gh release upload "$TAG" dist/app-updater.tar.gz --clobber
