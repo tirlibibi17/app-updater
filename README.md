@@ -70,6 +70,11 @@ path = releases.download_installer(tag)      # checked against SHA256SUMS.txt
 3. Publish a new release of each app. The updater is packed inside each
    `.exe`, so installed copies keep the old one until then.
 
+The release notes are written from the commit titles, here and in the apps. When
+an app is released with another version of the updater than the time before, its
+notes also list the changes made here. `tools/release_notes.py` does this: the
+apps have a copy of it, so change it here first, then copy it.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
