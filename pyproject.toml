@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "app-updater"
+version = "1.0.0"
+description = "Check for updates and install them, for Windows apps published as GitHub releases"
+readme = "README.md"
+requires-python = ">=3.8"
+
+[project.urls]
+Homepage = "https://github.com/tirlibibi17/app-updater"
+
+[tool.setuptools]
+py-modules = ["updater"]
