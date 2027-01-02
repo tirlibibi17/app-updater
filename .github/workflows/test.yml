@@ -50,6 +50,8 @@ jobs:
           pip show app-updater
 
       - name: Run the tests on the installed package
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # for the tests that need a token
         run: |
           Remove-Item updater.py
           python -W error::SyntaxWarning -m unittest discover -v tests

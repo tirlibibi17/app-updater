@@ -54,6 +54,16 @@ tag = releases.latest_tag()
 path = releases.download_installer(tag)      # checked against SHA256SUMS.txt
 ```
 
+For a private repository, add `token=`: a
+[fine-grained token](https://github.com/settings/personal-access-tokens) that
+can read the **Contents** of that repository, and nothing else. Never write it
+in the code or pack it in an `.exe`. [Toolbox](https://github.com/tirlibibi17/toolbox)
+keeps it in Windows Credential Manager. `Updater` itself has no token, so an app
+in a private repository leaves its updates to Toolbox.
+
+`github_get(path, token)` opens any other address of the GitHub API. Both raise
+`GitHubError` when GitHub refuses the token.
+
 ## What each release must contain
 
 - A tag such as `1.2.0` or `v1.2.0`.

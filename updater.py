@@ -16,6 +16,9 @@ How it works
     not the GitHub API, so it is not subject to the API's limit of 60
     anonymous requests per hour (shared by everyone behind the same
     company address).
+  * A private repository needs a token (Releases(..., token=...)). Everything
+    then goes through the GitHub API, whose limit is 5000 requests per hour
+    with a token. The token is only ever sent to api.github.com.
   * If a newer version exists, a Windows task dialog offers to install it
     now or later, with a "Show what's new" section that loads the release
     notes when opened, and a link to the release page. (An app can show its
@@ -52,6 +55,7 @@ CHECK_INTERVAL_S = 24 * 3600
 FIRST_CHECK_DELAY_S = 30          # leave the network and the app time to start
 STARTUP_CHECK_DELAY_S = 5         # on_start=True: check soon after the window opens
 TIMEOUT_S = 20
+API_URL = "https://api.github.com"
 
 # MessageBoxW flags and answers
 MB_OK, MB_YESNOCANCEL = 0x0, 0x3
@@ -345,17 +349,53 @@ def task_dialog_ask(texts, app, latest, current, fetch_notes, open_page):
     return "install" if pressed.value == ID_INSTALL else "later"
 
 
+class GitHubError(RuntimeError):
+    """An answer of the GitHub API that is an error. code: HTTP status, if any."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def github_get(path, token=None, user_agent="app-updater",
+               accept="application/vnd.github+json"):
+    """Opens https://api.github.com<path>. Raises GitHubError, or URLError offline.
+
+    With a token, also reads the private repositories that the token allows."""
+    request = urllib.request.Request(API_URL + path, headers={
+        "User-Agent": user_agent, "Accept": accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Cache-Control": "no-cache", "Pragma": "no-cache"})
+    if token is not None:
+        # a space or a line break: Python would quote the whole token in its error
+        if not re.fullmatch(r"[!-~]+", token):
+            raise GitHubError("the GitHub token is missing or malformed")
+        # unredirected: files are served by another host, after a redirect,
+        # and urllib would send it the token along with the other headers
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        return urllib.request.urlopen(request, timeout=TIMEOUT_S)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 401:
+            raise GitHubError("GitHub refuses the token: it is wrong or has expired", 401) from exc
+        raise GitHubError(f"HTTP {exc.code} {exc.reason} for {path}", exc.code) from exc
+
+
 class Releases:
     """The GitHub releases of one app: latest version, notes, installer.
 
     Knows nothing about the running app, so it also serves programs that
-    update other apps (Toolbox)."""
+    update other apps (Toolbox).
 
-    def __init__(self, repo, installer_name, user_agent="app-updater", log=None):
+    token: for a private repository, a GitHub token that can read its contents."""
+
+    def __init__(self, repo, installer_name, user_agent="app-updater", log=None, token=None):
         self.repo = repo
         self.installer_name = installer_name    # "DeskClock-Setup-{version}.exe"
         self.user_agent = user_agent
         self.log = log or (lambda message: None)
+        self.token = token
 
     def page(self, tag=None):
         base = f"https://github.com/{self.repo}/releases"
@@ -366,16 +406,35 @@ class Releases:
 
         Called only when the user asks for them, so the daily check stays
         clear of the API's limit of 60 anonymous requests per hour."""
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}",
-            headers={"User-Agent": self.user_agent,
-                     "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
-            body = json.loads(response.read().decode("utf-8")).get("body") or ""
+        body = self._release(tag).get("body") or ""
         return markdown_to_text(body)
+
+    def _release(self, tag=None):
+        """The release `tag`, or the latest one, as described by the GitHub API."""
+        which = f"tags/{urllib.parse.quote(tag, safe='')}" if tag else "latest"
+        with github_get(f"/repos/{self.repo}/releases/{which}", self.token,
+                        self.user_agent) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _private_latest_tag(self):
+        try:
+            return self._release()["tag_name"]
+        except GitHubError as exc:
+            if exc.code != 404:
+                raise
+        # 404: either no release yet, or a repository that the token cannot see
+        try:
+            github_get(f"/repos/{self.repo}", self.token, self.user_agent).close()
+        except GitHubError as exc:
+            if exc.code == 404:
+                raise GitHubError(f"the token has no access to {self.repo}", 404) from exc
+            raise
+        return None
 
     def latest_tag(self):
         """Tag of the latest release, from the redirect of /releases/latest."""
+        if self.token is not None:
+            return self._private_latest_tag()
         request = urllib.request.Request(
             f"https://github.com/{self.repo}/releases/latest", method="HEAD",
             headers=self.headers())
@@ -391,7 +450,15 @@ class Releases:
                 "Cache-Control": "no-cache", "Pragma": "no-cache"}
 
     def _release_files(self, tag):
-        """{file name: download url} of the files the installer needs."""
+        """{file name: download url} of the files the installer needs.
+
+        With a token: {file name: API path}, None for a file not there yet."""
+        if self.token is not None:
+            assets = {asset["name"]: f"/repos/{self.repo}/releases/assets/{asset['id']}"
+                      for asset in self._release(tag).get("assets", [])
+                      if asset.get("state") == "uploaded"}
+            return {name: assets.get(name) for name in
+                    (self.installer_name.format(version=tag.lstrip("v")), "SHA256SUMS.txt")}
         base = f"https://github.com/{self.repo}/releases/download/{urllib.parse.quote(tag)}/"
         name = self.installer_name.format(version=tag.lstrip("v"))
         return {name: base + urllib.parse.quote(name),
@@ -403,6 +470,13 @@ class Releases:
         A release is live as soon as it is published on the website, but the
         build attaches its files only minutes later. Other errors (no
         network...) don't count as missing: the download reports them."""
+        if self.token is not None:
+            try:
+                return [name for name, path in self._release_files(tag).items() if not path]
+            except Exception as exc:
+                self.log(f"could not check the files of {self.repo} {tag}: {exc!r}")
+                return []
+
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs):
                 return None            # a redirect to the storage means: present
@@ -420,6 +494,8 @@ class Releases:
         return missing
 
     def _get(self, url):
+        if self.token is not None:             # an API path, see _release_files
+            return github_get(url, self.token, self.user_agent, "application/octet-stream")
         request = urllib.request.Request(url, headers=self.headers())
         try:
             return urllib.request.urlopen(request, timeout=TIMEOUT_S)
@@ -454,6 +530,9 @@ class Releases:
         """Downloads the installer to %TEMP% and checks it; returns its path."""
         name = self.installer_name.format(version=tag.lstrip("v"))
         files = self._release_files(tag)
+        absent = [file for file, url in files.items() if not url]
+        if absent:
+            raise RuntimeError(f"not in the release {tag}: {', '.join(absent)}")
         expected = self._checksums(files["SHA256SUMS.txt"]).get(name)
         if not expected:
             raise RuntimeError(f"{name} is not listed in SHA256SUMS.txt")
